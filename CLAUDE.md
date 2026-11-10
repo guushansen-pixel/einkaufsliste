@@ -135,3 +135,21 @@ Desktop 12 Seiten: 11 s → ~4 s. Auf dem Handy bestätigt (2026-10-17): "geht
 viel schneller".
 Auch als GitHub-Release `v1.4` mit APK veröffentlicht. Künftige Versionen:
 Tag pushen, Release mit `dist/`-APK als Asset anlegen.
+
+v1.6 (code 7, 2026-11-10), Ergebnis der Code-Durchsicht: **Backup** (Menü →
+"Backup speichern (Datei)" / "Backup einspielen") schreibt Liste, Vorlage,
+Favoriten, Laden-Profile, Einstellungen und letzte Liste in eine JSON-Datei
+(`exportBackup()` / `importBackupText()`); vorher gab es keinen Weg, die
+Vorlage auf ein neues Handy zu bringen. In der APK läuft das Speichern über
+`ElAndroid.saveFile()` (neu in `build.ps1`, `ACTION_CREATE_DOCUMENT`,
+Rückmeldung `window.elFileSaved`), das Einspielen über dieselbe Dateiauswahl
+wie PDF/Bild: `checkSharedFile()` erkennt ein Backup am Inhalt
+(`looksLikeBackup`, beginnt mit `{`) und schickt es nicht in die
+Texterkennung. `pickFile()` lässt dafür zusätzlich JSON/Text/octet-stream zu.
+Einspielen fragt nach und lässt sich per Toast rückgängig machen. Ebenso
+"Erledigte löschen": `toast(msg, actionLabel, onAction)` kann jetzt eine
+Aktion tragen. Im Browser geprüft (Export, Einspielen über simulierte Brücke,
+Rückgängig, fremde Datei wird abgelehnt). Gebaut mit dem apk-builder-Template
+vom selben Tag (Renderer-Absturz beendet die App nicht mehr - wegen der
+Texterkennung hier am nützlichsten). **Am Gerät noch nicht getestet**:
+Speichern-Dialog, Dateiauswahl für das Backup, "Teilen" einer .json.

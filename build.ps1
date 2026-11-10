@@ -29,8 +29,8 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$VersionName = '1.3',
-    [int]$VersionCode = 4,
+    [string]$VersionName = '1.6',
+    [int]$VersionCode = 7,
     [switch]$Release,
     [switch]$Install
 )
@@ -109,9 +109,11 @@ webView.setWebViewClient(new LocalWebViewClient());
 $java = Replace-Once $java '    /** Haelt lokale Seiten im WebView' @'
     // ---- Datei-Import (eingefuegt von einkaufsliste\build.ps1) ----------
     private static final int REQ_PICK_FILE = 4711;
+    private static final int REQ_SAVE_FILE = 4712;
     private static final int MAX_FILE_BYTES = 40 * 1024 * 1024;
     private final Object pendingLock = new Object();
     private String pendingFileJson = null;
+    private String pendingSaveText = null;
 
     @Override
     protected void onNewIntent(Intent intent) {
@@ -124,6 +126,24 @@ $java = Replace-Once $java '    /** Haelt lokale Seiten im WebView' @'
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SAVE_FILE) {
+            // Backup: Text in die vom Nutzer gewaehlte Datei schreiben.
+            String text;
+            synchronized (pendingLock) { text = pendingSaveText; pendingSaveText = null; }
+            Uri target = (resultCode == RESULT_OK && data != null) ? data.getData() : null;
+            boolean ok = false;
+            if (target != null && text != null) {
+                try (java.io.OutputStream os = getContentResolver().openOutputStream(target, "wt")) {
+                    if (os == null) throw new java.io.IOException("kein Stream");
+                    os.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    ok = true;
+                } catch (Exception e) {
+                    Toast.makeText(this, "Speichern fehlgeschlagen", Toast.LENGTH_LONG).show();
+                }
+            }
+            webView.evaluateJavascript("window.elFileSaved && window.elFileSaved(" + ok + ")", null);
+            return;
+        }
         if (requestCode != REQ_PICK_FILE || resultCode != RESULT_OK || data == null) return;
         Uri uri = data.getData();
         if (uri != null && readUri(uri, data.getType())) notifyWebFileReady();
@@ -196,11 +216,36 @@ $java = Replace-Once $java '    /** Haelt lokale Seiten im WebView' @'
                     Intent i = new Intent(Intent.ACTION_GET_CONTENT);
                     i.addCategory(Intent.CATEGORY_OPENABLE);
                     i.setType("*/*");
-                    i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/pdf", "image/*" });
+                    // JSON/Text/octet-stream: Backup-Dateien (JSON hat auf Android
+                    // keinen verlaesslichen MIME-Typ). Was es ist, entscheidet die Web-App am Inhalt.
+                    i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/pdf", "image/*",
+                            "application/json", "text/plain", "application/octet-stream" });
                     try {
                         startActivityForResult(i, REQ_PICK_FILE);
                     } catch (ActivityNotFoundException e) {
                         Toast.makeText(MainActivity.this, "Keine Dateiauswahl verfuegbar", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        }
+
+        /** Backup als Datei: System-Dialog "Speichern unter", danach window.elFileSaved(true|false). */
+        @JavascriptInterface
+        public void saveFile(final String name, final String text) {
+            synchronized (pendingLock) { pendingSaveText = text; }
+            runOnUiThread(new Runnable() {
+                @SuppressWarnings("deprecation")
+                @Override
+                public void run() {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("application/json");
+                    i.putExtra(Intent.EXTRA_TITLE, name);
+                    try {
+                        startActivityForResult(i, REQ_SAVE_FILE);
+                    } catch (ActivityNotFoundException e) {
+                        Toast.makeText(MainActivity.this, "Kein Speichern-Dialog verfuegbar", Toast.LENGTH_SHORT).show();
+                        webView.evaluateJavascript("window.elFileSaved && window.elFileSaved(false)", null);
                     }
                 }
             });

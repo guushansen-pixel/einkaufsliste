@@ -229,6 +229,9 @@
     box-shadow: var(--shadow-md);
   }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  /* Toast mit Aktion ("Rückgängig"): muss antippbar sein. */
+  .toast.show.has-action { pointer-events: auto; }
+  .toast button { background: none; border: none; color: var(--accent-strong); font: inherit; font-weight: 700; margin-left: 12px; padding: 0; text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -272,11 +275,14 @@
       <button data-action="open-import">Liste importieren</button>
       <button data-action="open-store-sort">Nach Laden sortieren</button>
       <button data-action="open-store-edit">Laden-Reihenfolgen bearbeiten</button>
+      <button data-action="backup-export">Backup speichern (Datei)</button>
+      <button data-action="backup-import">Backup einspielen</button>
       <button data-action="clear-checked">Erledigte löschen</button>
       <button data-action="clear-all" class="danger">Liste leeren</button>
       <button data-action="close-menu" class="secondary">Schließen</button>
     </div>
   </div>
+  <input type="file" id="backup-file" accept=".json,application/json" hidden>
 
   <div id="import-overlay" class="overlay" hidden>
     <div class="sheet">
@@ -421,13 +427,22 @@
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   }
-  function toast(msg) {
+  // Optional mit Aktion (z.B. "Rückgängig"): bleibt dann länger stehen und
+  // ist antippbar.
+  function toast(msg, actionLabel, onAction) {
     var el = $('#toast');
     if (!el) { el = document.createElement('div'); el.id = 'toast'; el.className = 'toast'; document.body.appendChild(el); }
     el.textContent = msg;
+    el.classList.toggle('has-action', !!actionLabel);
+    if (actionLabel) {
+      var b = document.createElement('button');
+      b.textContent = actionLabel;
+      b.onclick = function () { el.classList.remove('show'); onAction(); };
+      el.appendChild(b);
+    }
     el.classList.add('show');
     clearTimeout(el._t);
-    el._t = setTimeout(function () { el.classList.remove('show'); }, 2200);
+    el._t = setTimeout(function () { el.classList.remove('show'); }, actionLabel ? 7000 : 2200);
   }
 
   // ---------- dialogs (native alert/confirm/prompt do NOT work in the
@@ -757,6 +772,7 @@
     });
   }
   function clearCheckedItems() {
+    var before = JSON.parse(JSON.stringify(state.list));
     var removed = 0;
     state.list.categories.forEach(function (cat) {
       var before = cat.items.length;
@@ -766,7 +782,85 @@
     });
     saveAll();
     render();
-    toast(removed + ' erledigte Artikel entfernt.');
+    if (!removed) { toast('Keine erledigten Artikel.'); return; }
+    toast(removed + ' erledigte Artikel entfernt.', 'Rückgängig', function () {
+      state.list = before;
+      saveAll();
+      render();
+      toast('Wiederhergestellt.');
+    });
+  }
+
+  // ---------- Backup (alles in eine Datei und zurueck) ----------
+  // Liste, Vorlage, Favoriten und Laden-Profile liegen nur im localStorage
+  // dieses Geraets. Die Datei ist der einzige Weg auf ein neues Handy.
+  function backupName() {
+    var d = new Date(), p = function (n) { return String(n).padStart(2, '0'); };
+    return 'einkaufsliste-backup-' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + '.json';
+  }
+  function exportBackup() {
+    var data = JSON.stringify({
+      app: 'einkaufsliste', version: 1, exported: nowIso(),
+      list: state.list, template: state.template, favorites: state.favorites,
+      storeProfiles: state.storeProfiles, settings: state.settings, lastList: state.lastList
+    });
+    var bridge = window.ElAndroid;
+    if (bridge && bridge.saveFile) {
+      window.elFileSaved = function (ok) { toast(ok ? 'Backup gespeichert.' : 'Backup nicht gespeichert.'); };
+      bridge.saveFile(backupName(), data);
+      return;
+    }
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+    a.download = backupName();
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+    toast('Backup-Download gestartet.');
+  }
+  function isListObj(o) { return !!o && Array.isArray(o.categories) && o.categories.every(function (c) { return c && Array.isArray(c.items); }); }
+  // Prueft eine Backup-Datei. Rueckgabe: das Objekt oder eine Fehlermeldung (String).
+  function parseBackup(text) {
+    var d;
+    try { d = JSON.parse(text); } catch (e) { return 'Das ist keine Backup-Datei (kein JSON).'; }
+    if (!d || d.app !== 'einkaufsliste' || !isListObj(d.list) || !isListObj(d.template)) return 'Das ist kein Einkaufsliste-Backup.';
+    return d;
+  }
+  function importBackupText(text) {
+    var d = parseBackup(text);
+    if (typeof d === 'string') { toast(d); return Promise.resolve(false); }
+    var count = function (l) { return l.categories.reduce(function (n, c) { return n + c.items.length; }, 0); };
+    var when = d.exported ? new Date(d.exported).toLocaleDateString('de-DE') : 'unbekannt';
+    return confirmDialog('Backup vom ' + when + ' einspielen (Liste: ' + count(d.list) + ' Artikel, Vorlage: ' + count(d.template) +
+      ')? Das ersetzt Liste, Vorlage, Favoriten und Laden-Profile auf diesem Gerät.').then(function (ok) {
+      if (!ok) return false;
+      var before = JSON.parse(JSON.stringify(state));
+      state.list = d.list;
+      state.template = d.template;
+      state.favorites = (d.favorites && Array.isArray(d.favorites.items)) ? d.favorites : { schemaVersion: 1, items: [] };
+      state.storeProfiles = (d.storeProfiles && Array.isArray(d.storeProfiles.profiles)) ? d.storeProfiles : { schemaVersion: 1, profiles: [], activeProfileId: null };
+      state.settings = Object.assign({ schemaVersion: 1, activeView: 'list', collapsed: {} }, d.settings || {});
+      state.lastList = isListObj(d.lastList) ? d.lastList : null;
+      saveAll();
+      switchView(state.settings.activeView || 'list');
+      render();
+      toast('Backup eingespielt.', 'Rückgängig', function () {
+        Object.keys(before).forEach(function (k) { state[k] = before[k]; });
+        saveAll();
+        switchView(state.settings.activeView || 'list');
+        render();
+        toast('Wiederhergestellt.');
+      });
+      return true;
+    });
+  }
+  // Eine Backup-Datei beginnt mit "{", PDF mit "%PDF", Bilder mit Binaerbytes.
+  function looksLikeBackup(bytes) {
+    for (var i = 0; i < bytes.length && i < 64; i++) {
+      var c = bytes[i];
+      if (c === 0x20 || c === 0x09 || c === 0x0A || c === 0x0D || c === 0xEF || c === 0xBB || c === 0xBF) continue;
+      return c === 0x7B;
+    }
+    return false;
   }
   function clearAllList() {
     var hasItems = state.list.categories.some(function (c) { return c.items.length; });
@@ -1263,6 +1357,9 @@
       var b = atob(o.b64), u = new Uint8Array(b.length);
       for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
       hide('#menu-overlay');
+      // Dieselbe Dateiauswahl liefert auch Backups ("Backup einspielen" oder
+      // eine geteilte .json) - die gehen nicht in die Texterkennung.
+      if (looksLikeBackup(u)) { importBackupText(new TextDecoder('utf-8').decode(u)); return; }
       openImportModal();
       startFileImport(new File([u], o.name || 'geteilt', { type: o.mime || '' }));
     } catch (e) {
@@ -1680,6 +1777,16 @@
     'delete-profile': function () { deleteCurrentProfile(); },
     'profile-cat-up': function (el) { moveProfileCategory(el.dataset.idx, -1); },
     'profile-cat-down': function (el) { moveProfileCategory(el.dataset.idx, 1); },
+    'backup-export': function () { hide('#menu-overlay'); exportBackup(); },
+    'backup-import': function () {
+      hide('#menu-overlay');
+      if (ocrBusy) return;
+      // In der APK kommt die Datei ueber dieselbe Bruecke wie PDF/Bild zurueck
+      // (checkSharedFile erkennt das Backup am Inhalt).
+      if (window.ElAndroid && window.ElAndroid.pickFile) { window.ElAndroid.pickFile(); return; }
+      $('#backup-file').value = '';
+      $('#backup-file').click();
+    },
     'clear-checked': function () { hide('#menu-overlay'); clearCheckedItems(); },
     'clear-all': function () { hide('#menu-overlay'); clearAllList(); },
     'fav-tap': function (el) {
@@ -1747,6 +1854,13 @@
     $('#import-file').addEventListener('change', function (e) {
       var f = e.target.files && e.target.files[0];
       if (f) startFileImport(f);
+    });
+    $('#backup-file').addEventListener('change', function (e) {
+      var f = e.target.files && e.target.files[0];
+      if (!f) return;
+      var r = new FileReader();
+      r.onload = function () { importBackupText(String(r.result)); };
+      r.readAsText(f);
     });
     $('#ocr-review-list').addEventListener('change', function (e) {
       var idx = e.target.dataset.ocrIdx;
