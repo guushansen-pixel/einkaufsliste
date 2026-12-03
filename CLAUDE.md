@@ -153,3 +153,5 @@ Rückgängig, fremde Datei wird abgelehnt). Gebaut mit dem apk-builder-Template
 vom selben Tag (Renderer-Absturz beendet die App nicht mehr - wegen der
 Texterkennung hier am nützlichsten). **Am Gerät noch nicht getestet**:
 Speichern-Dialog, Dateiauswahl für das Backup, "Teilen" einer .json.
+
+v1.7 (code 8, 2026-12-03): Neu gebaut mit dem apk-builder-Template vom 2026-12-03: gemeinsame Sicherung über HealthLog (ab HealthLog 1.5). Die App schickt einmal am Tag beim Öffnen still ihren Datenstand an HealthLog und kann von dort wiederhergestellt werden (`AppBackup.java`). Am App-Code nichts geändert.
